@@ -1,6 +1,8 @@
-
 import pandas as pd
 import numpy as np
+
+from pathlib import Path
+import joblib
 
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
@@ -13,28 +15,20 @@ from sklearn.metrics import (
     accuracy_score,
 )
 
+from data_utils import (
+    load_train_validation_data,
+    prepare_features
+)
+
 
 # ============================================================
 # 1. LOAD DATA
 # ============================================================
 
-data = pd.read_csv("data/processed/feature-dataset.csv")
+train_data, validation_data = load_train_validation_data()
 
-train_scenarios = pd.read_csv(
-    "data/splits/train_scenarios.csv"
-)["scenario_id"]
-
-validation_scenarios = pd.read_csv(
-    "data/splits/validation_scenarios.csv"
-)["scenario_id"]
-
-train_data = data[
-    data["scenario_id"].isin(train_scenarios)
-].copy()
-
-validation_data = data[
-    data["scenario_id"].isin(validation_scenarios)
-].copy()
+X_train, y_train = prepare_features(train_data)
+X_validation, y_validation = prepare_features(validation_data)
 
 print("\n===== DATASET INFORMATION =====")
 print("Train rows:", len(train_data))
@@ -97,6 +91,13 @@ print("\n===== RANDOM FOREST TRAINING =====")
 print(model)
 
 model.fit(X_train, y_train)
+
+model_dir = Path("models")
+model_dir.mkdir(parents=True, exist_ok=True)
+
+joblib.dump(model, model_dir / "random_forest.joblib")
+
+print("Random Forest model saved successfully!")
 
 print("Training complete!")
 

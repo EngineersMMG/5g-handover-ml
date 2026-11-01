@@ -1,32 +1,23 @@
 import pandas as pd
 from xgboost import XGBClassifier
 import numpy as np
+from pathlib import Path
+
+from data_utils import (load_train_validation_data, prepare_features)
 
 from sklearn.metrics import confusion_matrix
 from sklearn.metrics import average_precision_score
 from sklearn.metrics import precision_recall_curve
 from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score
-from sklearn.inspection import permutation_importance
+#from sklearn.inspection import permutation_importance
 
-data = pd.read_csv("data/processed/feature-dataset.csv")
-train_scenarios = pd.read_csv("data/splits/train_scenarios.csv")["scenario_id"]
-validation_scenarios = pd.read_csv("data/splits/validation_scenarios.csv")["scenario_id"]
-
-train_data = data[data["scenario_id"].isin(train_scenarios)].copy()
-validation_data = data[data["scenario_id"].isin(validation_scenarios)].copy()
+train_data, validation_data = load_train_validation_data()
 
 print("Train rows:", len(train_data))
 print("Validation rows:", len(validation_data))
 
-target = "handover_next_1s"
-
-metadata_columns=["scenario_id", "run_id", "repeat_id", "time_s", "handover_event", target]
-
-X_train = train_data.drop(columns=metadata_columns)
-y_train = train_data[target]
-
-X_validation = validation_data.drop(columns=metadata_columns)
-y_validation = validation_data[target]
+X_train, y_train = prepare_features(train_data)
+X_validation, y_validation = prepare_features(validation_data)
 
 print("X train shape:", X_train.shape)
 print("y train shape:", y_train.shape)
@@ -71,6 +62,13 @@ print(model)
 
 print("Training XGBoost...")
 model.fit(X_train, y_train)
+
+model_dir = Path("models")
+model_dir.mkdir(parents=True, exist_ok=True)
+
+model.save_model(model_dir / "xgboost.json")
+print("XGBoost model saved successfully!")
+
 print("Training complete.")
 
 y_pred = model.predict(X_validation)

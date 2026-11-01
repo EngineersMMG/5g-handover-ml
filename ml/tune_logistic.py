@@ -14,40 +14,35 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 
+from data_utils import (
+    load_train_validation_data,
+    prepare_features
+)
+
 
 # ============================================================
 # 1. LOAD DATA
 # ============================================================
 
-data = pd.read_csv("data/processed/feature-dataset.csv")
+train_data, validation_data = load_train_validation_data()
 
-train_scenarios = pd.read_csv("data/splits/train_scenarios.csv")["scenario_id"]
-
-validation_scenarios = pd.read_csv("data/splits/validation_scenarios.csv")["scenario_id"]
-
-train_data = data[data["scenario_id"].isin(train_scenarios)].copy()
-
-validation_data = data[data["scenario_id"].isin(validation_scenarios)].copy()
-
-target = "handover_next_1s"
-
-metadata_columns = ["scenario_id", "run_id", "repeat_id", "time_s", "handover_event", target]
-
-X_train = train_data.drop(columns=metadata_columns)
-
-y_train = train_data[target]
+X_train, y_train = prepare_features(train_data)
+X_validation, y_validation = prepare_features(validation_data)
 
 groups = train_data["scenario_id"]
 
-
-X_validation = validation_data.drop(columns=metadata_columns)
-
-y_validation = validation_data[target]
-
+print("\n===== LOGISTIC REGRESSION DATASET =====")
 print("Training rows:", len(X_train))
 print("Training scenarios:", groups.nunique())
 print("Validation rows:", len(X_validation))
-print("Number of features:", X_train.shape[1])
+print("Validation scenarios:", validation_data["scenario_id"].nunique())
+print("Training features:", X_train.shape[1])
+print("Validation features:", X_validation.shape[1])
+
+assert X_train.shape[1] == 30
+assert X_train.columns.equals(X_validation.columns)
+
+print("Data loading and feature checks passed!")
 
 # ============================================================
 # 2. TUNE C USING GROUPED CROSS-VALIDATION
