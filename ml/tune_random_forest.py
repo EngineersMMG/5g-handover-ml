@@ -1,39 +1,28 @@
 import pandas as pd
+from pathlib import Path
 
 from sklearn.model_selection import GroupKFold
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import average_precision_score
+from data_utils import (load_training_data, prepare_features)
 
-data = pd.read_csv("data/processed/feature-dataset.csv")
+train_data = load_training_data()
 
-train_scenarios = pd.read_csv("data/splits/train_scenarios.csv")["scenario_id"]
-
-train_data = data[data["scenario_id"].isin(train_scenarios)].copy()
-
-target = "handover_next_1s"
-
-metadata_columns = [
-    "scenario_id",
-    "run_id",
-    "repeat_id",
-    "time_s",
-    "handover_event",
-    target
-]
-
-X_train = train_data.drop(columns=metadata_columns)
-y_train = train_data[target]
+X_train, y_train = prepare_features(train_data)
 
 groups = train_data["scenario_id"]
 
 cv = GroupKFold(n_splits=3)
 
+print("\n===== RANDOM FOREST CV SETUP =====")
 print("Training rows:", len(X_train))
-print("Features:", X_train.shape[1])
+print("Training features:", X_train.shape[1])
 print("Unique scenarios:", groups.nunique())
 print("Cross-validation folds:", cv.n_splits)
 
 assert X_train.shape[1] == 30
+
+print("Feature verification passed!")
 
 configurations = [
     {"max_depth": 10, "min_samples_leaf": 5}, 

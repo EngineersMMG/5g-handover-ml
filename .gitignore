@@ -21,3 +21,7 @@ data/raw/scenarios/
 data/processed/combined-scenarios.csv
 data/processed/ml-dataset.csv
 data/processed/feature-dataset.csvmodels/
+data/processed/feature-dataset.csv
+models/
+__pycache__/
+*.py[cod]

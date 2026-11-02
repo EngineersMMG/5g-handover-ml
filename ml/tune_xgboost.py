@@ -1,25 +1,18 @@
 import pandas as pd
 from xgboost import XGBClassifier
-import numpy as np
 
 from sklearn.model_selection import GroupKFold
 from sklearn.metrics import average_precision_score
 
-data = pd.read_csv("data/processed/feature-dataset.csv")
-train_scenarios = pd.read_csv("data/splits/train_scenarios.csv")["scenario_id"]
+from data_utils import (load_training_data, prepare_features)
 
-train_data = data[data["scenario_id"].isin(train_scenarios)].copy()
+train_data = load_training_data()
 
-target = "handover_next_1s"
-
-metadata_columns=["scenario_id", "run_id", "repeat_id", "time_s", "handover_event", target]
-
-X_train = train_data.drop(columns=metadata_columns)
-y_train = train_data[target]
+X_train, y_train = prepare_features(train_data)
 
 groups = train_data["scenario_id"]
 
-cv= GroupKFold(n_splits=3)
+cv = GroupKFold(n_splits=3)
 
 print("\n===== XGBOOST CROSS-VALIDATION SETUP ======")
 
@@ -29,6 +22,7 @@ print("Unique scenarios:", groups.nunique())
 print("CV folds:", cv.n_splits)
 
 assert X_train.shape[1] == 30
+assert groups.nunique() >= cv.n_splits
 
 configurations = [
     {

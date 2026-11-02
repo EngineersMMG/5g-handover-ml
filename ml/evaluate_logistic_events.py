@@ -1,9 +1,14 @@
 import pandas as pd
 import numpy as np
+from pathlib import Path
+import joblib
 
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import precision_recall_curve, average_precision_score
+from sklearn.pipeline import Pipeline
+
+from data_utils import (load_train_validation_data, prepare_features)
 
 def handover_was_detected(
     run_data, 
@@ -74,39 +79,12 @@ def alarm_episode_is_useful(
     
     return False
 
-data = pd.read_csv("data/processed/feature-dataset.csv")
-train_scenarios = pd.read_csv("data/splits/train_scenarios.csv")["scenario_id"]
-validation_scenarios = pd.read_csv("data/splits/validation_scenarios.csv")["scenario_id"]
+train_data, validation_data = load_train_validation_data()
 
-train_data = data[
-    data["scenario_id"].isin(train_scenarios)
-    ].copy()
-validation_data = data[
-    data["scenario_id"].isin(validation_scenarios)
-    ].copy()
+X_train, y_train = prepare_features(train_data)
+X_validation, y_validation = prepare_features(validation_data)
 
-target = "handover_next_1s"
-
-metadata_columns = [
-    "scenario_id",
-    "run_id",
-    "repeat_id",
-    "time_s",
-    "handover_event",
-    target
-]
-
-X_train = train_data.drop(
-    columns=metadata_columns
-)
-
-y_train = train_data[target]
-
-X_validation = validation_data.drop(
-    columns=metadata_columns
-)
-
-y_validation = validation_data[target]
+assert X_train.columns.equals(X_validation.columns)
 
 print("Train shape:", X_train.shape)
 print("Validation shape:", X_validation.shape)
@@ -128,6 +106,21 @@ model = LogisticRegression(
 print("Training tuned Logistic Regression...")
 model.fit(X_train_scaled, y_train)
 print("Training complete")
+
+model_dir = Path("models")
+model_dir.mkdir(parents=True, exist_ok=True)
+
+tuned_pipeline = Pipeline({
+    ("scaler", scaler),
+    ("logistic", model)
+})
+
+joblib.dump(
+    tuned_pipeline,
+    model_dir / "logistic_tuned.joblib"
+)
+
+print("Tuned Logistic Regression saved successfully!")
 
 print("\n========= Logistic Regression Convergence =========")
 print("Maximum iteration:", model.max_iter)
@@ -521,6 +514,10 @@ print("\n====== Independent Ping-Pong Warning Analysis =======")
 print("Total ping-pongs:", len(pp_results))
 print("Detected after previous HO:", pp_results["detected"].sum())
 print("No intermediate samples:", (~pp_results["detected"]).sum())
+print("Intermediate samples but no warning", (
+    pp_results["has_samples"]
+    &~pp_results["detected"]
+).sum())
 print("Ping-pong with fresh alarm:", pp_results["fresh_alarm"].sum())
 
 assert len(pp_results) == total_ping_pongs
