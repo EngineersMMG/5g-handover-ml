@@ -9,75 +9,7 @@ from sklearn.metrics import precision_recall_curve, average_precision_score
 from sklearn.pipeline import Pipeline
 
 from data_utils import (load_train_validation_data, prepare_features)
-
-def handover_was_detected(
-    run_data, 
-    handover_time,
-    prediction_window = 1.0
-): 
-
-    prediction_window_rows = run_data[
-        (run_data["time_s"] >= handover_time - prediction_window)
-        &
-        (run_data["time_s"] < handover_time)
-    ]
-
-    detected = (
-        prediction_window_rows["prediction"] == 1
-    ).any()
-
-    return detected
-
-def get_alarm_episodes(run_data):
-
-    run_data = run_data.sort_values("time_s").copy()
-
-    episodes = []
-
-    in_episodes = False
-    start_time = None
-    end_time = None
-
-    for _, row in run_data.iterrows():
-
-        if row["prediction"] == 1:
-
-            if not in_episodes:
-                start_time = row["time_s"]
-                in_episodes = True
-            
-            end_time = row["time_s"]
-
-        elif in_episodes:
-
-            episodes.append(
-                (start_time, end_time)
-            )
-            in_episodes = False
-        
-    if in_episodes:
-        episodes.append(
-            (start_time, end_time)
-        )
-
-    return episodes   
-
-def alarm_episode_is_useful(
-    start_time,
-    end_time,
-    handover_times,
-    prediction_window=1.0
-):
-
-    for handover_time in handover_times:
-        if (
-            start_time < handover_time
-            <= end_time + prediction_window
-        ):
-         
-            return True
-    
-    return False
+from evaluation_utils import (handover_was_detected, evaluate_event_warnings)
 
 train_data, validation_data = load_train_validation_data()
 
@@ -110,10 +42,10 @@ print("Training complete")
 model_dir = Path("models")
 model_dir.mkdir(parents=True, exist_ok=True)
 
-tuned_pipeline = Pipeline({
+tuned_pipeline = Pipeline([
     ("scaler", scaler),
     ("logistic", model)
-})
+])
 
 joblib.dump(
     tuned_pipeline,
@@ -187,72 +119,15 @@ event_results = []
 for target_recall, operating_point in operating_thresholds.items():
 
     threshold = operating_point["threshold"]
-    row_precision = operating_point["row_precision"]
-    row_recall = operating_point["row_recall"]
-
-    validation_data["prediction"] = (
-        validation_data["handover_probability"]
-        >= threshold
-    ).astype(int)
-
-    detected_handovers = 0
-    missed_handovers = 0 
-    useful_alarm_episodes = 0
-    false_alarm_episodes = 0 
-
-    for run_id, run_data in validation_data.groupby("run_id"):
-
-        handover_times = (
-            run_data.loc[
-                run_data["handover_event"] == 1,
-                "time_s"
-            ]
-            .sort_values()
-            .to_numpy()
-        )
-
-        for handover_time in handover_times:
-
-            if handover_was_detected(run_data, handover_time):
-                detected_handovers += 1
-            
-            else:
-                missed_handovers += 1
-        
-        episodes = get_alarm_episodes(run_data)
-
-        for start_time, end_time in episodes:
-
-            if alarm_episode_is_useful(start_time, end_time, handover_times):
-                useful_alarm_episodes += 1
-            
-            else: 
-                false_alarm_episodes += 1
-
-    event_recall = (
-        detected_handovers
-        /(detected_handovers + missed_handovers)
-    )
-
-    episode_precision = (
-        useful_alarm_episodes
-        /(useful_alarm_episodes + false_alarm_episodes)
-    )
-
-    total_alarm_episodes = useful_alarm_episodes + false_alarm_episodes
+    
+    result = evaluate_event_warnings(validation_data, y_prob_validation, threshold)
 
     event_results.append({
         "target_recall": target_recall,
         "threshold": threshold,
-        "row_precision": row_precision,
-        "row_recall": row_recall,
-        "detected_handovers": detected_handovers,
-        "missed_handovers": missed_handovers,
-        "event_recall": event_recall,
-        "useful_alarm_episodes": useful_alarm_episodes,
-        "false_alarm_episodes": false_alarm_episodes,
-        "episode_precision": episode_precision,
-        "total_alarm_episodes": total_alarm_episodes
+        "row_precision": operating_point["row_precision"],
+        "row_recall": operating_point["row_recall"],
+        **result
     })
 
 event_results_df = pd.DataFrame(event_results)
@@ -513,7 +388,7 @@ pp_results = pd.DataFrame(ping_pong_warning_results)
 print("\n====== Independent Ping-Pong Warning Analysis =======")
 print("Total ping-pongs:", len(pp_results))
 print("Detected after previous HO:", pp_results["detected"].sum())
-print("No intermediate samples:", (~pp_results["detected"]).sum())
+print("No intermediate samples:", (~pp_results["has_samples"]).sum())
 print("Intermediate samples but no warning", (
     pp_results["has_samples"]
     &~pp_results["detected"]

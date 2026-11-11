@@ -4,6 +4,7 @@ import numpy as np
 from pathlib import Path
 
 from data_utils import (load_train_validation_data, prepare_features)
+from evaluation_utils import evaluate_event_warnings
 
 from sklearn.metrics import confusion_matrix
 from sklearn.metrics import average_precision_score
@@ -230,89 +231,24 @@ print(feature_importance.head(10))
 
 validation_data["handover_probability"] = y_prob
 
-def evaluation_threshold(validation_data, threshold):
+def evaluation_threshold(validation_data, threhold):
 
-    validation_data["prediction"] = (
-        validation_data["handover_probability"] >= threshold
-    ).astype(int)
-
-    detected = 0
-    useful = 0 
-    false = 0 
-
-    total_events = int(validation_data["handover_event"].sum())
-
-    for run_id, run_data in validation_data.groupby("run_id"):
-
-        run_data = run_data.sort_values("time_s")
-
-        handover_times = run_data.loc[
-            run_data["handover_event"] == 1,
-            "time_s"
-        ].to_numpy()
-
-        # A. Detect handovers using the preceding 1-second window
-        for ho_time in handover_times:
-
-            prior_window = run_data[
-                (run_data["time_s"] >= ho_time - 1.0)
-                &
-                (run_data["time_s"] < ho_time)
-            ]
-
-            if (prior_window["prediction"] == 1).any():
-                detected += 1
-            
-        # B. Count contiguous alarm episodes once per run
-        alarms = run_data["prediction"] == 1
-
-        episode_ids = alarms.ne(
-            alarms.shift(fill_value=False)
-        ).cumsum()
-
-        for _, episode in run_data.loc[alarms].groupby(episode_ids[alarms]):
-
-            start_time = episode["time_s"].iloc[0]
-            end_time = episode["time_s"].iloc[-1]
-
-            is_useful = np.any(
-                (start_time < handover_times)
-                &
-                (handover_times <= end_time + 1.0)
-            )
-
-            if is_useful:
-                useful += 1
-            else:
-                false += 1
-    
-    missed = total_events - detected
-    total_episodes = useful + false
-
-    event_recall = (
-        detected / total_events if total_events > 0 else 0.0 
+    result = evaluate_event_warnings(
+        validation_data,
+        validation_data["handover_probability"].to_numpy(),
+        threhold
     )
-
-    episode_precision = (
-        useful / total_episodes if total_episodes > 0 else 0.0 
-    )
-
-    positive_rows = int(validation_data["prediction"].sum())
-    
-    assert 0 <= detected <= total_events
-    assert total_episodes <= positive_rows
 
     return {
-        "threshold": threshold,
-        "event_recall": event_recall,
-        "detected_handovers": detected,
-        "missed_handovers": missed,
-        "useful_episodes": useful,
-        "false_episodes": false,
-        "total_episodes": total_episodes,
-        "episode_precision": episode_precision
+        "threshold": result["threshold"],
+        "event_recall": result["event_recall"],
+        "detected_handovers": result["detected_handovers"],
+        "missed_handovers": result["missed_handovers"],
+        "useful_episodes": result["useful_alarm_episodes"],
+        "false_episodes": result["false_alarm_episodes"],
+        "total_episodes": result["total_alarm_episodes"],
+        "episode_precision": result["episode_precision"]
     }
-
 
 #=======================================================
 # XGBOOST THRESHOLD COMPARISON
