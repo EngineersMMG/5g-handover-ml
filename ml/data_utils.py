@@ -37,3 +37,30 @@ def load_training_data():
     train_data = data[data["scenario_id"].isin(train_scenarios)].copy()
 
     return train_data
+
+
+def load_test_data():
+
+    data = pd.read_csv("data/processed/feature-dataset.csv")
+
+    train_scenarios = pd.read_csv(
+        "data/splits/train_scenarios.csv"
+    )["scenario_id"]
+
+    validation_scenarios = pd.read_csv(
+        "data/splits/validation_scenarios.csv"
+    )["scenario_id"]
+
+    test_scenarios = pd.read_csv(
+        "data/splits/test_scenarios.csv"
+    )["scenario_id"]
+
+    assert set(test_scenarios).isdisjoint(set(train_scenarios))
+
+    assert set(test_scenarios).isdisjoint(set(validation_scenarios))
+
+    test_data = data[
+        data["scenario_id"].isin(test_scenarios)
+    ].copy()
+
+    return test_data
