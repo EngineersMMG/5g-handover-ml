@@ -11,6 +11,9 @@ from api.schemas import (
     PredictionResponse
 )
 
+import os
+from fastapi import Depends
+from api.security import require_api_key
 
 # Configuration
 
@@ -27,6 +30,13 @@ OPERATING_THRESHOLD = 0.79400104
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+
+    api_key = os.environ.get("HANDOVER_API_KEY")
+
+    if not api_key:
+        raise RuntimeError("HANDOVER_API_KEY is not configured")
+
+    app.state.api_key = api_key
 
     model = XGBClassifier()
 
@@ -72,7 +82,11 @@ def health_check(request: Request):
 
 # Prediction endpoint
 
-@app.post("/predict", response_model=PredictionResponse)
+@app.post(
+    "/predict",
+    response_model=PredictionResponse,
+    dependencies=[Depends(require_api_key)]
+)
 def predict(payload: PredictionRequest, request: Request):
 
     model = request.app.state.model

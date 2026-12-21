@@ -14,6 +14,7 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
 EXPECTED_THRESHOLD = 0.79400104
 
+TEST_API_KEY = "local-pytest-only-key"
 
 # Load sample inputs
 
@@ -28,8 +29,20 @@ def load_payload(filename):
 @pytest.fixture(scope="module")
 def client():
 
-    with TestClient(app) as test_client:
-        yield test_client
+    with pytest.MonkeyPatch.context() as monkeypatch:
+
+        monkeypatch.setenv(
+            "HANDOVER_API_KEY",
+            TEST_API_KEY
+        )
+
+        with TestClient(app) as test_client:
+
+            test_client.headers.update({
+                "X-API-Key": TEST_API_KEY
+            })
+
+            yield test_client
 
 
 # Load a reference model
@@ -198,3 +211,34 @@ def test_invalid_value(client, invalid_value):
     )
 
     assert response.status_code == 422
+
+def test_missing_api_key(client):
+
+    payload = load_payload("positive.json")
+
+    request = client.build_request(
+        "POST",
+        "/predict",
+        json=payload
+    )
+
+    request.headers.pop("X-API-Key", None)
+
+    response = client.send(request)
+
+    assert response.status_code == 401
+
+
+def test_invalid_api_key(client):
+
+    payload = load_payload("positive.json")
+
+    response = client.post(
+        "/predict",
+        json=payload,
+        headers={
+            "X-API-Key": "incorrect-key"
+        }
+    )
+
+    assert response.status_code == 401
