@@ -1,528 +1,714 @@
-from data_utils import (load_train_validation_data, prepare_features)
-import joblib
+"""Evaluate handover warning lead times using two definitions.
 
+Run from the project repository root:
+    python3 ml/evaluate_warning_lead_time.py
+
+Uses saved models, fixed thresholds and validation data only.
+"""
+
+from pathlib import Path
+
+import joblib
+import numpy as np
 import pandas as pd
 
-# Load our existing dataset splits
-train_data, validation_data = load_train_validation_data()
+from xgboost import XGBClassifier
 
-# Select one simulation run 
-run_id = 4141
-
-# Select one actual handover
-handover_time = 10.8
-
-# Get the measurements before this handover
-prior_window = validation_data[
-    (validation_data["run_id"] == run_id)
-    &
-    (validation_data["time_s"] >= handover_time - 1.0)
-    &
-    (validation_data["time_s"] < handover_time)
-]
-
-print(prior_window[["time_s", "handover_event"]])
-
-# Load the trained Logistic Regression pipeline
-model = joblib.load("models/logistic_tuned.joblib")
-
-# Extract the same 30 features used during training
-X_window, _ = prepare_features(prior_window)
-
-# Predict the probability of a handover 
-probabilities = model.predict_proba(X_window)[:, 1]
-
-# Add probabilities to our window
-prior_window = prior_window.copy()
-prior_window["probability"] = probabilities
-print("\n========== HANDOVER PROBABILITY =========")
-print(
-    prior_window[
-        ["time_s", "handover_event", "probability"]
-    ].to_string(index=False)
+from data_utils import (
+    load_train_validation_data,
+    prepare_features
 )
 
-# Convert probabilities into binary predictions
-threshold = 0.3488768841102318
-prior_window["prediction"] = (
-    prior_window["probability"] >= threshold
-).astype(int)
-print("\n========== HANDOVER WARNING =========")
-print(
-    prior_window[
-        ["time_s", "probability", "prediction"]
-    ].to_string(index=False)
-)
+from evaluation_utils import evaluate_event_warnings
 
-# Select rows where the model issued an alarm
-warning_rows = prior_window[
-    prior_window["prediction"] == 1
-]
 
-if warning_rows.empty: 
-    print("No advance warning detected.")
+# ============================================================
+# 1. CONFIGURATION
+# ============================================================
 
-else:
-    first_warning_time = warning_rows["time_s"].min()
-    last_warning_time = warning_rows["time_s"].max()
+MODEL_DIR = Path("models")
+OUTPUT_DIR = Path("reports")
 
-    first_lead_time = handover_time - first_warning_time
-    last_lead_time = handover_time - last_warning_time
+PREDICTION_WINDOW_S = 1.0
 
-    print("\n========== WARNING LEAD TIME ==========")
-    print(f"First warning: {first_warning_time:.1f} s")
-    print(f"Last warning: {last_warning_time:.1f} s")
-    print(f"First lead time: {first_lead_time:.2f} s")
-    print(f"Last lead time: {last_lead_time:.2f} s")
+MINIMUM_LEAD_TIMES_S = (0.2, 0.4, 0.6, 0.8)
 
-# Find previous handovers in the same simulation run
-previous_handovers = validation_data[
-    (validation_data["run_id"] == run_id)
-    &
-    (validation_data["handover_event"] == 1)
-    &
-    (validation_data["time_s"] < handover_time)
-]
+OPERATING_THRESHOLDS = {
+    "Logistic Regression": 0.3488768841102318,
+    "Random Forest": 0.684,
+    "XGBoost": 0.79400104,
+}
 
-print("\n===== PREVIOUS HANDOVERS =======")
-print(
-    previous_handovers[
-        ["time_s", "handover_event"]
-    ].to_string(index=False)
-)
 
-if previous_handovers.empty:
-    previous_handover_time = None
+# ============================================================
+# 2. EVALUATE A PREDICTION WINDOW
+# ============================================================
 
-else:
-    previous_handover_time = previous_handovers["time_s"].max()
+def evaluate_window(
+    times,
+    predictions,
+    fresh,
+    start_index,
+    end_index,
+    handover_time
+):
 
-print("\nPrevious handover time:", previous_handover_time)
+    prior_times = times[start_index:end_index]
 
-if previous_handover_time is not None:
-    post_handover_window = prior_window[
-        prior_window["time_s"] > previous_handover_time
+    prior_predictions = predictions[start_index:end_index]
+
+    positive_times = prior_times[prior_predictions == 1]
+
+    fresh_times = prior_times[fresh[start_index:end_index]]
+
+    has_history = len(prior_times) > 0
+
+    detected = len(positive_times) > 0
+
+    has_fresh_warning = len(fresh_times) > 0
+
+    return {
+        "prior_samples": len(prior_times),
+
+        "has_prior_samples": has_history,
+
+        "detected": detected,
+
+        "first_warning_lead_s": (
+            handover_time - float(positive_times[0])
+            if detected else np.nan
+        ),
+
+        "last_warning_lead_s": (
+            handover_time - float(positive_times[-1])
+            if detected else np.nan
+        ),
+
+        "fresh_warning": has_fresh_warning,
+
+        "first_fresh_warning_lead_s": (
+            handover_time - float(fresh_times[0])
+            if has_fresh_warning else np.nan
+        ),
+    }
+
+
+# ============================================================
+# 3. ANALYZE INDIVIDUAL HANDOVER EVENTS
+# ============================================================
+
+def analyze_events(
+    validation_data,
+    probabilities,
+    threshold,
+    model_name
+):
+
+    probabilities = np.asarray(probabilities)
+
+    if len(probabilities) != len(validation_data):
+        raise ValueError(
+            f"Prediction count mismatch: {model_name}"
+        )
+
+    evaluation_data = validation_data[
+        ["run_id", "time_s", "handover_event"]
     ].copy()
 
-else:
-    post_handover_window = prior_window.copy()
+    evaluation_data["prediction"] = (
+        probabilities >= threshold
+    ).astype(np.int8)
 
-print("\n====== POST-HANDOVER WARNING WINDOW =========")
-print(
-    post_handover_window[
-        ["time_s", "probability", "prediction"]
-    ].to_string(index=False)
-)
+    results = []
 
-post_handover_window["previous_prediction"] = (
-    post_handover_window["prediction"].shift(1)
-)
+    for run_id, run_data in evaluation_data.groupby(
+        "run_id",
+        sort=False
+    ):
 
-print("\n========= CURRENT AND PREVIOUS PREDICTION ========")
-print(
-    post_handover_window[
-        ["time_s", "prediction", "previous_prediction"]
-    ].to_string(index=False)
-)
-
-post_handover_window["fresh_alarm"] = (
-    (post_handover_window["prediction"] == 1)
-    &
-    (post_handover_window["previous_prediction"] == 0)
-)
-
-print("\n============ FRESH ALARM DETECTION ===============")
-print(
-    post_handover_window[
-        [
+        run_data = run_data.sort_values(
             "time_s",
-            "prediction",
-            "previous_prediction",
-            "fresh_alarm"
-        ]
-    ].to_string(index=False)
-)
-
-fresh_alarm_rows = post_handover_window[
-    post_handover_window["fresh_alarm"]
-]
-
-if fresh_alarm_rows.empty:
-    print("\nNo fresh alarm detection")
-
-else:
-    first_fresh_alarm_time = fresh_alarm_rows["time_s"].min()
-    fresh_alarm_lead_time = (handover_time - first_fresh_alarm_time)
-    print("\n============= FRESH ALARM LEAD TIME ==================")
-    print(f"Fresh alarm at: {first_fresh_alarm_time:.1f} s")
-    print(f"Lead time: {first_lead_time:.2f} s")
-
-run_data = validation_data[
-    validation_data["run_id"] == run_id
-].sort_values("time_s").copy()
-
-# Prepare the 30 input features
-X_run, _ = prepare_features(run_data)
-
-# Generate predictions for the complete run
-run_data["probability"] = (
-    model.predict_proba(X_run)[:, 1]
-)
-
-run_data["prediction"] = (
-    run_data["probability"] >= threshold
-).astype(int)
-
-print("\n========== COMPLETE RUN INFORMATION ========")
-print("Run ID:", run_id)
-print("Number of measurements:", len(run_data))
-print("Positive predictions:", run_data["prediction"].sum())
-
-run_data["previous_prediction"] = (run_data["prediction"].shift(1))
-
-run_data["fresh_alarm"] = (
-    (run_data["prediction"] == 1)
-    &
-    (run_data["previous_prediction"] == 0)
-)
-
-inspect_window = run_data[
-    (run_data["time_s"] >= 9.8)
-    &
-    (run_data["time_s"] <= 10.8)
-]
-
-print("\n======= FULL-RUN FRESH ALARM CHECK =====")
-print(
-    inspect_window[
-        [
-            "time_s",
-            "prediction",
-            "previous_prediction",
-            "fresh_alarm"
-        ]
-    ].to_string(index=False)
-)
-
-handover_times = run_data.loc[
-    run_data["handover_event"] == 1,
-    "time_s"
-].to_numpy()
-
-print("\n======= HANDOVER IN RUN ========")
-print(handover_times)
-
-print("\n======= LEAD TIME FOR EACH HANDOVER =======")
-
-lead_time_results = []
-
-for index, ho_time in enumerate(handover_times):
-
-    # Select measurements in the preceding 1 second
-    window = run_data[
-        (run_data["time_s"] >= ho_time - 1.0)
-        &
-        (run_data["time_s"] < ho_time)
-    ]
-
-    # Exclude measurements before or at the previous HO
-    if index > 0:
-        previous_ho_time = handover_times[index - 1]
-
-        window = window[
-            window["time_s"] > previous_ho_time
-        ]
-
-    # Find positive warnings
-    warning_rows = window[window["prediction"] == 1]
-
-    # Find newly triggered alarms
-    fresh_rows = window[window["fresh_alarm"]]
-
-    if warning_rows.empty:
-        first_lead = None
-    else:
-        first_lead = round(
-            ho_time - warning_rows["time_s"].min(), 2
-        )
-    if fresh_rows.empty:
-        fresh_lead = None
-    else:
-        fresh_lead = round(
-            ho_time - fresh_rows["time_s"].min(), 2
+            kind="stable"
         )
 
-    lead_time_results.append({
-        "run_id": run_id,
-        "handover_time": ho_time,
-        "first_lead_time": first_lead,
-        "fresh_lead_time": fresh_lead
-    })
+        times = run_data["time_s"].to_numpy(dtype=float)
 
-# Convert collected results into a DataFrame
-lead_time_df = pd.DataFrame(lead_time_results)
+        predictions = run_data["prediction"].to_numpy(
+            dtype=np.int8
+        )
 
-print("\n========= HANDOVER LEAD TIME DATAFRAME ======")
-print(lead_time_df.to_string(index=False))
+        events = run_data["handover_event"].to_numpy()
 
-mean_first_lead = lead_time_df["first_lead_time"].mean()
-mean_fresh_lead = lead_time_df["fresh_lead_time"].mean()
+        # Identify fresh 0-to-1 alarm transitions across
+        # the entire simulation run.
 
-print("\n======= MEAN WARNING LEAD TIME =======")
-print(f"Mean first lead: {mean_first_lead:.3f} s")
-print(f"Mean fresh lead: {mean_fresh_lead:.3f} s")
+        fresh = np.zeros(len(predictions), dtype=bool)
 
-median_first_lead = lead_time_df["first_lead_time"].median()
-median_fresh_lead = lead_time_df["fresh_lead_time"].median()
-
-print("\n======= MEDIAN WARNING LEAD TIME =======")
-print(f"Median first lead: {median_first_lead:.3f} s")
-print(f"Median fresh lead: {median_fresh_lead:.3f} s")
-
-total_handovers = len(lead_time_df)
-
-first_warning_count = (
-    lead_time_df["first_lead_time"].notna().sum()
-)
-
-fresh_warning_count = (
-    lead_time_df["fresh_lead_time"].notna().sum()
-)
-
-first_warning_coverage = (first_warning_count / total_handovers)
-
-fresh_warning_coverage = (fresh_warning_count / total_handovers)
-
-print("\n====== WARNING COVERAGE ========")
-print(f"Total handovers: {total_handovers}")
-print(f"First warnings: {first_warning_count}")
-print(f"Fresh warnings: {fresh_warning_count}")
-
-print(f"First-warning coverage: {first_warning_coverage:.2%}")
-print(f"Fresh-warning coverage: {fresh_warning_coverage:.2%}")
-
-# Minimum advance warning requirement
-minimum_lead_time = 0.4
-
-# Count handovers with sufficiently early warning
-early_warning_count = (
-    lead_time_df["first_lead_time"] >= minimum_lead_time
-).sum()
-
-# Calculate coverage across all handovers
-early_warning_coverage = (early_warning_count / total_handovers)
-
-print("\n====== EARLY WARNING COVERAGE ======")
-print("Minimum lead time:", minimum_lead_time, "s")
-print("Early warnings:", early_warning_count)
-print(
-    f"Early-warning coverage: "
-    f"{early_warning_coverage:.2%}"
-    )
-
-fresh_early_count = (
-    lead_time_df["fresh_lead_time"] >= minimum_lead_time
-).sum()
-
-fresh_early_coverage = (fresh_early_count / total_handovers)
-
-print("\n====== FRESH EARLY WARNING COVERAGE ======")
-print("Early warnings:", early_warning_count)
-print(
-    f"Fresh early-warning coverage: "
-    f"{fresh_early_coverage:.2%}"
-    )
-
-#======================================================
-# ANALYZE ALL VALIDATION RUNS
-#======================================================
-
-all_runs = validation_data.sort_values(
-    ["run_id", "time_s"]
-).copy()
-
-print("\n========= FULL VALIDATION DATASET ==============")
-print("Total rows", len(all_runs))
-print("Total runs", all_runs["run_id"].nunique())
-print(
-    "Total handovers:",
-    int(all_runs["handover_event"].sum())
-)
-
-# Prepare all validation features
-X_all, _ = prepare_features(all_runs)
-
-# Predict handover probabilities
-all_runs["probability"] = (
-    model.predict_proba(X_all)[:, 1]
-)
-
-# Convert probabilities to warnings
-all_runs["prediction"] = (
-    all_runs["probability"] >= threshold
-).astype(int)
-
-print("\n========= FULL VALIDATION PREDICTIONS ======")
-print("Predicted rows:", len(all_runs))
-print(
-    "Positive predictions:",
-    int(all_runs["prediction"].sum())
-)
-
-# Find the previous prediction within each run
-all_runs["previous_prediction"] = (
-    all_runs.groupby("run_id")["prediction"].shift(1)
-)
-
-# Detect 0-to-1 alarm transactions
-all_runs["fresh_alarm"] = (
-    (all_runs["prediction"] == 1)
-    &
-    (all_runs["previous_prediction"] == 0)
-)
-
-print("\n======== FRESH ALARM ACROSS ALL RUNS ========")
-print(
-    "Total fresh alarms:",
-    int(all_runs["fresh_alarm"].sum())
-)
-
-all_handover_results = []
-
-for current_run_id, current_run in all_runs.groupby("run_id"):
-
-    current_run = current_run.sort_values("time_s")
-    handover_times = current_run.loc[
-        current_run["handover_event"] == 1,
-        "time_s"
-    ].to_numpy()
-
-    for index, ho_time in enumerate(handover_times):
-        if index == 0:
-            previous_ho_time = None
-        else:
-            previous_ho_time = handover_times[index - 1]
-        
-        # Select prediction before the current behavior
-        warning_window = current_run[
-            (current_run["time_s"] >= ho_time - 1.0)
+        fresh[1:] = (
+            (predictions[1:] == 1)
             &
-            (current_run["time_s"] < ho_time)
-        ]
+            (predictions[:-1] == 0)
+        )
 
-        # Exclude warnings from before the previous handover
-        if previous_ho_time is not None:
-            warning_window = warning_window[
-                warning_window["time_s"] > previous_ho_time
-            ]
+        previous_handover_time = None
 
-        # All positive warnings in the window
-        warning_rows = warning_window[
-            warning_window["prediction"] == 1
-        ]
+        for event_index in np.flatnonzero(events == 1):
 
-        # Newly triggered alarms in the window
-        fresh_rows = warning_window[warning_window["fresh_alarm"]]
+            handover_time = float(times[event_index])
 
-        # First positive warning lead time
-        if warning_rows.empty:
-            first_lead = None
-        else:
-            first_lead = round(
-                ho_time - warning_rows["time_s"].min(), 2
-            )
-        
-        # First fresh alarm lead time
-        if fresh_rows.empty:
-            fresh_lead = None
-        else:
-            fresh_lead = round(
-                ho_time - fresh_rows["time_s"].min(), 2
+            # --------------------------------------------
+            # Original one-second prediction window
+            # --------------------------------------------
+
+            start_index = int(
+                np.searchsorted(
+                    times,
+                    handover_time - PREDICTION_WINDOW_S,
+                    side="left"
+                )
             )
 
-        all_handover_results.append({
-            "run_id": current_run_id,
-            "handover_time": ho_time,
-            "previous_handover_time": previous_ho_time,
-            "first_lead_time": first_lead,
-            "fresh_lead_time": fresh_lead
+            end_index = int(
+                np.searchsorted(
+                    times,
+                    handover_time,
+                    side="left"
+                )
+            )
+
+            original_result = evaluate_window(
+                times,
+                predictions,
+                fresh,
+                start_index,
+                end_index,
+                handover_time
+            )
+
+            # --------------------------------------------
+            # Independent prediction window
+            # --------------------------------------------
+
+            strict_start_index = start_index
+
+            if previous_handover_time is not None:
+
+                strict_start_index = max(
+                    start_index,
+                    int(
+                        np.searchsorted(
+                            times,
+                            previous_handover_time,
+                            side="right"
+                        )
+                    )
+                )
+
+            strict_result = evaluate_window(
+                times,
+                predictions,
+                fresh,
+                strict_start_index,
+                end_index,
+                handover_time
+            )
+
+            # --------------------------------------------
+            # Identify overlapping first warnings
+            # --------------------------------------------
+
+            overlapping_warning = False
+
+            if (
+                previous_handover_time is not None
+                and original_result["detected"]
+            ):
+
+                prior_positive_times = times[
+                    start_index:end_index
+                ][
+                    predictions[start_index:end_index] == 1
+                ]
+
+                first_warning_time = prior_positive_times[0]
+
+                overlapping_warning = (
+                    first_warning_time <= previous_handover_time
+                )
+
+            # --------------------------------------------
+            # Save both evaluation definitions
+            # --------------------------------------------
+
+            results.append({
+                "model": model_name,
+
+                "run_id": run_id,
+
+                "handover_time_s": handover_time,
+
+                "previous_handover_time_s": (
+                    previous_handover_time
+                ),
+
+                "overlapping_warning": overlapping_warning,
+
+                **original_result,
+
+                **{
+                    f"strict_{key}": value
+                    for key, value in strict_result.items()
+                }
+            })
+
+            previous_handover_time = handover_time
+
+    return pd.DataFrame(results)
+
+
+# ============================================================
+# 4. SUMMARIZE MODEL PERFORMANCE
+# ============================================================
+
+def summarize_model(events, threshold):
+
+    total = len(events)
+
+    summary = {
+        "model": events["model"].iloc[0],
+
+        "threshold": threshold,
+
+        "total_handovers": total,
+
+        "overlapping_warnings": int(
+            events["overlapping_warning"].sum()
+        ),
+    }
+
+    # Calculate the same metrics for both window definitions.
+    # Empty prefix = original window.
+    # strict_ prefix = independent window.
+
+    for prefix in ("", "strict_"):
+
+        detected = int(
+            events[f"{prefix}detected"].sum()
+        )
+
+        with_history = int(
+            events[f"{prefix}has_prior_samples"].sum()
+        )
+
+        fresh = int(
+            events[f"{prefix}fresh_warning"].sum()
+        )
+
+        summary.update({
+            f"{prefix}handovers_with_prior_samples": (
+                with_history
+            ),
+
+            f"{prefix}no_prior_samples": (
+                total - with_history
+            ),
+
+            f"{prefix}detected": detected,
+
+            f"{prefix}missed": total - detected,
+
+            f"{prefix}event_recall": (
+                detected / total
+                if total else np.nan
+            ),
+
+            f"{prefix}fresh_warning_events": fresh,
+
+            f"{prefix}fresh_warning_rate": (
+                fresh / total
+                if total else np.nan
+            ),
+
+            f"{prefix}median_first_lead_s": (
+                events[f"{prefix}first_warning_lead_s"].median()
+            ),
+
+            f"{prefix}mean_first_lead_s": (
+                events[f"{prefix}first_warning_lead_s"].mean()
+            ),
+
+            f"{prefix}median_last_lead_s": (
+                events[f"{prefix}last_warning_lead_s"].median()
+            ),
+
+            f"{prefix}median_fresh_lead_s": (
+                events[
+                    f"{prefix}first_fresh_warning_lead_s"
+                ].median()
+            ),
         })
 
-all_handover_df = pd.DataFrame(all_handover_results)
-print("\n======== RUN 4141 VERIFICATION ==========")
-print(all_handover_df[all_handover_df["run_id"] == 4141].to_string(index=False))
-print("\n======== FULL VALIDATION COUNT =======")
-print("Total handovers", len(all_handover_df))
-print(
-    "Handovers with first warnings:",
-    all_handover_df["first_lead_time"].notna().sum()
-)
-print(
-    "Handovers with fresh alarms:",
-    all_handover_df["fresh_lead_time"].notna().sum()
-)
+        # Coverage at different minimum warning lead times.
 
-#===================================================
-# FULL VALIDATION LEAD-TIME STATISTICS
-#===================================================
-mean_first = all_handover_df["first_lead_time"].mean()
-mean_fresh = all_handover_df["fresh_lead_time"].mean()
-median_first = all_handover_df["first_lead_time"].median()
-median_fresh = all_handover_df["fresh_lead_time"].median()
+        for minimum in MINIMUM_LEAD_TIMES_S:
 
-print("\n=========  FULL VALIDATION LEAD TIME ==================")
-print(f"Mean first lead: {mean_first:.3f} s")
-print(f"Mean fresh lead: {mean_fresh:.3f} s")
-print(f"Median first lead: {median_first:.3f} s")
-print(f"Median fresh lead: {median_fresh:.3f} s")
+            suffix = str(minimum).replace(".", "_")
 
-# Total actual handovers
-total_events = len(all_handover_df)
+            count = int(
+                (
+                    events[f"{prefix}first_warning_lead_s"]
+                    >= minimum - 1e-9
+                ).sum()
+            )
 
-# Count available warnings 
-first_count = (
-    all_handover_df["first_lead_time"].notna().sum()
-)
+            fresh_count = int(
+                (
+                    events[
+                        f"{prefix}first_fresh_warning_lead_s"
+                    ]
+                    >= minimum - 1e-9
+                ).sum()
+            )
 
-fresh_count = (
-    all_handover_df["fresh_lead_time"].notna().sum()
-)
+            summary[
+                f"{prefix}warn_at_least_{suffix}s"
+            ] = count
 
-# Calculate coverage
-first_coverage = first_count / total_events
-fresh_coverage = fresh_count / total_events
+            summary[
+                f"{prefix}coverage_at_least_{suffix}s"
+            ] = (
+                count / total
+                if total else np.nan
+            )
 
-print("\n======== FULL VALIDATION WARNING COVERAGE =======")
-print(f"First-warning coverage: {first_coverage:.2%}")
-print(f"Fresh-warning coverage: {fresh_coverage:.2%}")
+            summary[
+                f"{prefix}fresh_warn_at_least_{suffix}s"
+            ] = fresh_count
 
-# Minimum lead time
-minimum_lead = 0.4
+            summary[
+                f"{prefix}fresh_coverage_at_least_{suffix}s"
+            ] = (
+                fresh_count / total
+                if total else np.nan
+            )
 
-# Count sufficiently early warnings
-early_first_count = (
-    all_handover_df["first_lead_time"] >= minimum_lead
-).sum()
+    summary["lost_independent_detections"] = (
+        summary["detected"] - summary["strict_detected"]
+    )
 
-early_fresh_count = (
-    all_handover_df["fresh_lead_time"] >= minimum_lead
-).sum()
+    return summary
 
-# Coverage across ALL handovers
-early_first_coverage = early_first_count / total_events
-early_fresh_coverage = early_fresh_count / total_events
 
-print("\n======== FULL VALIDATION EARLY WARNING COVERAGE =======")
-print("Minimum lead time:", minimum_lead, "s")
-print("Early first warnings:", early_first_count)
-print("Early fresh-warnings:", fresh_early_count)
+# ============================================================
+# 5. MAIN
+# ============================================================
 
-print(
-    f"Early first-warning coverage: "
-    f"{early_first_coverage:.2%}"
-)
+def main():
 
-print(
-    f"Early fresh-warning coverage: "
-    f"{early_fresh_coverage:.2%}"
-)
+    # --------------------------------------------------------
+    # Load validation data
+    # --------------------------------------------------------
+
+    train_data, validation_data = (
+        load_train_validation_data()
+    )
+
+    X_train, _ = prepare_features(train_data)
+
+    X_validation, _ = prepare_features(validation_data)
+
+    assert X_train.columns.equals(X_validation.columns)
+
+    assert X_validation.shape[1] == 30
+
+    assert set(train_data["scenario_id"]).isdisjoint(
+        set(validation_data["scenario_id"])
+    )
+
+    print("\n===== WARNING LEAD-TIME DATASET =====")
+
+    print("Validation rows:", len(validation_data))
+
+    print(
+        "Validation runs:",
+        validation_data["run_id"].nunique()
+    )
+
+    print(
+        "Validation handovers:",
+        int(validation_data["handover_event"].sum())
+    )
+
+    # --------------------------------------------------------
+    # Load saved models
+    # --------------------------------------------------------
+
+    logistic_model = joblib.load(
+        MODEL_DIR / "logistic_tuned.joblib"
+    )
+
+    forest_model = joblib.load(
+        MODEL_DIR / "random_forest.joblib"
+    )
+
+    xgboost_model = XGBClassifier()
+
+    xgboost_model.load_model(
+        str(MODEL_DIR / "xgboost.json")
+    )
+
+    print("\nAll models loaded successfully!")
+
+    # --------------------------------------------------------
+    # Generate probabilities
+    # --------------------------------------------------------
+
+    model_probabilities = {
+        "Logistic Regression":
+            logistic_model.predict_proba(X_validation)[:, 1],
+
+        "Random Forest":
+            forest_model.predict_proba(X_validation)[:, 1],
+
+        "XGBoost":
+            xgboost_model.predict_proba(X_validation)[:, 1],
+    }
+
+    all_events = []
+
+    summaries = []
+
+    # --------------------------------------------------------
+    # Evaluate each model
+    # --------------------------------------------------------
+
+    for model_name, probabilities in model_probabilities.items():
+
+        threshold = OPERATING_THRESHOLDS[model_name]
+
+        print(f"\nEvaluating {model_name}...")
+
+        events = analyze_events(
+            validation_data,
+            probabilities,
+            threshold,
+            model_name
+        )
+
+        summary = summarize_model(
+            events,
+            threshold
+        )
+
+        # Verify original event counts against the shared
+        # evaluation function.
+
+        reference = evaluate_event_warnings(
+            validation_data,
+            probabilities,
+            threshold
+        )
+
+        assert (
+            summary["detected"]
+            == reference["detected_handovers"]
+        )
+
+        assert (
+            summary["missed"]
+            == reference["missed_handovers"]
+        )
+
+        # The independent window is a subset of
+        # the original prediction window.
+
+        assert (
+            events["strict_prior_samples"]
+            <= events["prior_samples"]
+        ).all()
+
+        assert (
+            ~events["strict_detected"]
+            | events["detected"]
+        ).all()
+
+        assert (
+            ~events["strict_fresh_warning"]
+            | events["fresh_warning"]
+        ).all()
+
+        assert (
+            summary["strict_detected"]
+            <= summary["detected"]
+        )
+
+        assert (
+            summary["strict_fresh_warning_events"]
+            <= summary["fresh_warning_events"]
+        )
+
+        assert (
+            len(events)
+            == int(validation_data["handover_event"].sum())
+        )
+
+        all_events.append(events)
+
+        summaries.append(summary)
+
+    events_df = pd.concat(
+        all_events,
+        ignore_index=True
+    )
+
+    summary_df = pd.DataFrame(summaries)
+
+    # ========================================================
+    # 6. ORIGINAL WARNING EVALUATION
+    # ========================================================
+
+    print("\n===== ORIGINAL WARNING EVALUATION =====")
+
+    original_columns = [
+        "model",
+        "detected",
+        "missed",
+        "no_prior_samples",
+        "event_recall",
+        "median_first_lead_s",
+        "mean_first_lead_s",
+        "fresh_warning_events",
+        "fresh_warning_rate",
+    ]
+
+    print(
+        summary_df[original_columns].to_string(
+            index=False,
+            float_format=lambda value: f"{value:.4f}"
+        )
+    )
+
+    # ========================================================
+    # 7. INDEPENDENT WARNING EVALUATION
+    # ========================================================
+
+    print("\n===== INDEPENDENT WARNING EVALUATION =====")
+
+    strict_columns = [
+        "model",
+        "strict_detected",
+        "strict_missed",
+        "strict_no_prior_samples",
+        "strict_event_recall",
+        "strict_median_first_lead_s",
+        "strict_mean_first_lead_s",
+        "strict_fresh_warning_events",
+        "strict_fresh_warning_rate",
+    ]
+
+    print(
+        summary_df[strict_columns].to_string(
+            index=False,
+            float_format=lambda value: f"{value:.4f}"
+        )
+    )
+
+    # ========================================================
+    # 8. OVERLAPPING WARNING ANALYSIS
+    # ========================================================
+
+    print("\n===== OVERLAPPING WARNING ANALYSIS =====")
+
+    overlap_columns = [
+        "model",
+        "overlapping_warnings",
+        "detected",
+        "strict_detected",
+        "lost_independent_detections",
+    ]
+
+    print(
+        summary_df[overlap_columns].to_string(index=False)
+    )
+
+    # ========================================================
+    # 9. ADVANCE WARNING COVERAGE
+    # ========================================================
+
+    print("\n===== ADVANCE WARNING COVERAGE =====")
+
+    for _, row in summary_df.iterrows():
+
+        print(f"\n{row['model']}")
+
+        for minimum in MINIMUM_LEAD_TIMES_S:
+
+            suffix = str(minimum).replace(".", "_")
+
+            original_coverage = row[
+                f"coverage_at_least_{suffix}s"
+            ]
+
+            strict_coverage = row[
+                f"strict_coverage_at_least_{suffix}s"
+            ]
+
+            strict_fresh_coverage = row[
+                f"strict_fresh_coverage_at_least_{suffix}s"
+            ]
+
+            print(
+                f">= {minimum:.1f} s | "
+                f"Original: {original_coverage:.2%} | "
+                f"Independent: {strict_coverage:.2%} | "
+                f"Independent fresh: {strict_fresh_coverage:.2%}"
+            )
+
+    # ========================================================
+    # 10. SAVE REPORTS
+    # ========================================================
+
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    summary_path = (
+        OUTPUT_DIR
+        / "validation_warning_lead_time_summary.csv"
+    )
+
+    events_path = (
+        OUTPUT_DIR
+        / "validation_warning_lead_time_events.csv"
+    )
+
+    summary_df.to_csv(
+        summary_path,
+        index=False
+    )
+
+    events_df.to_csv(
+        events_path,
+        index=False
+    )
+
+    print("\n===== SAVED REPORTS =====")
+
+    print("Summary:", summary_path)
+
+    print("Event details:", events_path)
+
+    print(
+        "\nNote: These results represent retrospective "
+        "A3 handover warning performance."
+    )
+
+    print(
+        "They do not demonstrate actual handover reduction "
+        "or real-time controller performance."
+    )
+
+
+if __name__ == "__main__":
+    main()
